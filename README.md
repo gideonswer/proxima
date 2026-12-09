@@ -26,6 +26,24 @@ New nodes choose their links with the **neighbour-selection heuristic** from the
 
 ## Benchmark
 
+### Real data: AG News headlines
+
+19,500 news headlines embedded with `all-MiniLM-L6-v2` (384 dims), 500 held-out headlines as queries, k = 10, M = 16, ef_construction = 100. Run on an Intel Core i3 laptop (8 GB RAM, Windows, Python 3.14).
+
+| ef | Recall@10 | Proxima QPS | Vectors checked | Brute force QPS |
+|---:|---:|---:|---:|---:|
+| 10 | 0.889 | 933 | 266 of 19,500 | 381 |
+| 20 | 0.952 | 615 | 393 of 19,500 | 381 |
+| 40 | 0.982 | 339 | 628 of 19,500 | 381 |
+| 80 | 0.995 | 149 | 1,044 of 19,500 | 381 |
+| 160 | 0.998 | 117 | 1,769 of 19,500 | 381 |
+
+At low `ef`, Proxima is **1.6–2.4× faster than brute force** while checking about 2% of the vectors. At 20k vectors, NumPy can still scan everything in one vectorised step, so from ef=40 up brute force catches up. Brute-force cost grows with the dataset size, while HNSW cost grows roughly with its logarithm, so the gap widens as the data grows. Build time: 139 s (141 inserts/s).
+
+Example search, `oil prices fall`: 8.3 ms, 457 of 20,000 vectors checked, all top 5 results oil-price headlines (cosine similarity 0.77–0.83).
+
+### Synthetic data, compared with FAISS
+
 10,000 vectors × 384 dims (synthetic, 100 clusters), 300 held-out queries, k = 10, M = 16, ef_construction = 100, single thread.
 
 | ef | Proxima recall | Proxima QPS | Vectors checked | FAISS recall | FAISS QPS |
@@ -99,6 +117,7 @@ benchmarks/
 scripts/
   embed_dataset.py AG News -> sentence-transformers embeddings
   build_index.py   build and save the demo index
+  search.py        type a sentence, get the nearest headlines
 tests/
 ```
 
@@ -106,9 +125,11 @@ tests/
 
 ```bash
 pip install -e ".[embed,bench]"
-python scripts/embed_dataset.py --n 100000        # AG News headlines -> data/
-python benchmarks/run_benchmark.py --data data/embeddings.npy --n 99000 --queries 1000
+python scripts/embed_dataset.py --n 20000         # AG News headlines -> data/
+python benchmarks/run_benchmark.py --data data/embeddings.npy --n 19500 --queries 500
 python scripts/build_index.py --out indexes/agnews
+python scripts/search.py                          # try it: "oil prices fall"
+python scripts/search.py --category Sports        # search one category only
 ```
 
 ## Roadmap
@@ -116,7 +137,8 @@ python scripts/build_index.py --out indexes/agnews
 - [x] Core HNSW: insert, search, delete, filters
 - [x] Persistence with custom binary graph format
 - [x] Benchmark against FAISS and brute force
-- [ ] Benchmark on 100k real embeddings (AG News)
+- [x] Benchmark on real embeddings (20k AG News headlines)
+- [ ] Scale to 100k and tune M / ef_construction for higher recall
 - [ ] FastAPI service: `/insert`, `/search`, `/delete`, `/stats`
 - [ ] Web demo: Search, Visualize (layer-hopping animation), Benchmarks
 - [ ] Speed-up pass with Numba, with before/after numbers
