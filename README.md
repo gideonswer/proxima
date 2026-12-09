@@ -92,6 +92,34 @@ index.save("indexes/my-index")
 index = HNSWIndex.load("indexes/my-index")
 ```
 
+## HTTP API
+
+```bash
+pip install -e ".[api]"
+uvicorn server.main:app --reload       # then open http://127.0.0.1:8000/docs
+```
+
+| Method | Endpoint | What it does |
+|---|---|---|
+| GET | `/api/health` | Server status and item count |
+| GET | `/api/stats` | Index settings, size, nodes per layer |
+| POST | `/api/search` | Search by `text` or `vector`; `engine` = `proxima`, `brute_force` or `compare` |
+| POST | `/api/items` | Insert an item (text is embedded on the server) |
+| GET | `/api/items/{id}` | Fetch one item |
+| DELETE | `/api/items/{id}` | Delete an item |
+| POST | `/api/admin/save` | Write the index to disk |
+| GET | `/api/benchmark` | Latest benchmark results |
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/search \
+  -H "Content-Type: application/json" \
+  -d '{"text": "oil prices fall", "k": 5, "engine": "compare"}'
+```
+
+`compare` runs the same query through Proxima and brute force and returns both result lists, the timings, the **recall** (share of the exact top-k Proxima found) and the **speedup**. Add `"category": "Sports"` to filter, or `"trace": true` to get the path the search took through each layer.
+
+**Write protection:** set `PROXIMA_API_KEY` and every insert, delete and save must send a matching `X-API-Key` header. Searches stay open. **Concurrency:** one lock serialises all index operations, because the graph is plain Python lists and a search must never read a neighbour list while an insert is rewiring it. A readers-writer lock would allow parallel searches; that's a planned improvement.
+
 ## Features
 
 - **HNSW index** with multi-layer graph, neighbour heuristic and link pruning
@@ -102,7 +130,7 @@ index = HNSWIndex.load("indexes/my-index")
 - **Own on-disk format:** `vectors.npy`, `levels.npy`, `items.json`, `meta.json`, plus a custom binary `graph.bin`. Saves are written to a temp folder and swapped in, so a crash never leaves a half-written index.
 - **Deterministic:** the same seed builds the same graph, even across save and load
 - **Brute-force index** with the same API, used as ground truth
-- **23 tests** covering recall against brute force, deletes, filters, persistence and corruption detection
+- **34 tests** covering recall against brute force, deletes, filters, persistence, corruption detection and every API endpoint
 
 ## Project layout
 
@@ -112,6 +140,10 @@ proxima/
   brute.py         exact brute-force index (ground truth)
   storage.py       save / load and the graph.bin format
   distance.py      cosine, L2, inner product
+server/
+  app.py           FastAPI app: routes, locking, API key
+  schemas.py       request / response models
+  main.py          entry point (reads environment variables)
 benchmarks/
   run_benchmark.py Proxima vs FAISS vs brute force
 scripts/
@@ -139,7 +171,7 @@ python scripts/search.py --category Sports        # search one category only
 - [x] Benchmark against FAISS and brute force
 - [x] Benchmark on real embeddings (20k AG News headlines)
 - [ ] Scale to 100k and tune M / ef_construction for higher recall
-- [ ] FastAPI service: `/insert`, `/search`, `/delete`, `/stats`
+- [x] FastAPI service: search (with compare mode), insert, delete, stats, API-key protection
 - [ ] Web demo: Search, Visualize (layer-hopping animation), Benchmarks
 - [ ] Speed-up pass with Numba, with before/after numbers
 - [ ] Live deployment on Hugging Face Spaces

@@ -13,9 +13,10 @@ authors = [{ name = "Gideon Zion Swer" }]
 dependencies = ["numpy>=1.26"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "fastapi>=0.110", "httpx>=0.27"]
 bench = ["faiss-cpu>=1.8"]
 embed = ["sentence-transformers>=3", "datasets>=2.19"]
+api = ["fastapi>=0.110", "uvicorn[standard]>=0.29", "sentence-transformers>=3"]
 
 [project.urls]
 Homepage = "https://github.com/gideonswer/proxima"
@@ -25,3 +26,4 @@ packages = ["proxima"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
