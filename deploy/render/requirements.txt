@@ -1,0 +1,5 @@
+# Render free tier (512 MB RAM): ONNX Runtime via fastembed instead of PyTorch
+numpy>=1.26
+fastapi>=0.110
+uvicorn[standard]>=0.29
+fastembed>=0.4

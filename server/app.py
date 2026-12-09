@@ -9,6 +9,8 @@ POST   /api/items           insert an item              (needs X-API-Key if one 
 GET    /api/items/{id}      fetch one item
 DELETE /api/items/{id}      delete an item              (needs X-API-Key if one is set)
 POST   /api/admin/save      write the index to disk     (needs X-API-Key if one is set)
+GET    /api/graph           2D map of every layer (for the visualisation)
+POST   /api/visualize       one traced search with 2D positions for each step
 GET    /api/benchmark       latest benchmark results (results/benchmark.json)
 
 Interactive docs: /docs
@@ -31,8 +33,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from proxima import BruteForceIndex, HNSWIndex
+from proxima import HNSWIndex
 
+from .projection import Projector
 from .schemas import (
     EngineResult,
     InsertRequest,
@@ -42,6 +45,7 @@ from .schemas import (
     SearchRequest,
     SearchResponse,
     SearchStatsOut,
+    VisualizeRequest,
 )
 
 log = logging.getLogger("proxima.server")
@@ -54,7 +58,7 @@ class Embedder(Protocol):
 
 
 class SentenceEmbedder:
-    """all-MiniLM-L6-v2 on CPU, the same model used to build the index."""
+    """all-MiniLM-L6-v2 through PyTorch (sentence-transformers). Used locally."""
 
     def __init__(self, model_name: str = "sentence-transformers/all-MiniLM-L6-v2") -> None:
         from sentence_transformers import SentenceTransformer
@@ -67,6 +71,44 @@ class SentenceEmbedder:
         return self._model.encode(text, normalize_embeddings=True).astype(np.float32)
 
 
+class FastEmbedder:
+    """The same all-MiniLM-L6-v2 model exported to ONNX (fastembed). No PyTorch,
+    a fraction of the memory, which is what lets the demo fit a 512 MB server."""
+
+    def __init__(self, model_name: str = "sentence-transformers/all-MiniLM-L6-v2", cache_dir: str | None = None) -> None:
+        from fastembed import TextEmbedding
+
+        self.model_name = f"{model_name} (ONNX)"
+        self._model = TextEmbedding(model_name, cache_dir=cache_dir, threads=1)
+        self.dim = len(self.encode("dimension check"))
+
+    def encode(self, text: str) -> np.ndarray:
+        v = np.asarray(next(iter(self._model.embed([text]))), dtype=np.float32)
+        n = float(np.linalg.norm(v))
+        return v / n if n else v
+
+
+def default_embedder(model_name: str, cache_dir: str | None = None, kind: str = "auto") -> Embedder:
+    """sentence-transformers if installed (local dev), otherwise fastembed (deployment)."""
+    if kind in ("auto", "sentence-transformers"):
+        try:
+            return SentenceEmbedder(model_name)
+        except ImportError:
+            if kind != "auto":
+                raise
+    return FastEmbedder(model_name, cache_dir)
+
+
+class _ExactEngine:
+    """Brute force over the HNSW index's own vectors, so nothing is stored twice."""
+
+    def __init__(self, index: HNSWIndex) -> None:
+        self._index = index
+
+    def search_with_stats(self, vector, k, **kwargs):
+        return self._index.exact_search_with_stats(vector, k, **kwargs)
+
+
 @dataclass
 class Settings:
     index_path: Path = Path("indexes/agnews")
@@ -74,12 +116,24 @@ class Settings:
     web_dir: Path = Path("web/dist")
     api_key: Optional[str] = None
     model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
+    model_cache: Optional[str] = None
+    embedder: str = "auto"
+
+
+def _release_memory() -> None:
+    """Hand freed memory back to the OS after startup (Linux only, harmless elsewhere)."""
+    try:
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
 
 
 def create_app(settings: Settings | None = None, embedder: Embedder | None = None) -> FastAPI:
     settings = settings or Settings()
     if embedder is None:
-        embedder = SentenceEmbedder(settings.model_name)
+        embedder = default_embedder(settings.model_name, settings.model_cache, settings.embedder)
 
     # ---- load or create the index, and mirror it into a brute-force index ----
     if (settings.index_path / "meta.json").exists():
@@ -91,11 +145,12 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None = Non
     if index.dim != embedder.dim:
         raise RuntimeError(f"index has {index.dim} dims but the embedding model makes {embedder.dim}")
 
-    brute = BruteForceIndex(dim=index.dim, metric=index.metric, initial_capacity=max(index.count, 1))
-    if index.count:
-        ids = index.ids()
-        pairs = [index.get(i) for i in ids]
-        brute.add_items(np.stack([v for v, _ in pairs]), ids=ids, metadatas=[m for _, m in pairs])
+    brute = _ExactEngine(index)
+
+    # 2D map for the visualisation page, fitted once at startup on a sample.
+    projector = Projector(index.vectors_view())
+    graph_cache: dict[str, Any] = {}
+    _release_memory()
 
     # One lock for everything. The graph is plain Python lists, so a search
     # running while an insert rewires links could read a half-updated list.
@@ -218,7 +273,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None = Non
                 index.add(vec, id=item_id, metadata=meta or None)
             except (ValueError, TypeError) as e:
                 raise HTTPException(422, str(e))
-            brute.add(vec, id=item_id, metadata=meta or None)
+            graph_cache.clear()
             return InsertResponse(id=item_id, count=index.count)
 
     @app.get("/api/items/{item_id}", response_model=ItemOut, response_model_exclude_none=True)
@@ -234,7 +289,7 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None = Non
         with lock:
             real_id = resolve_id(item_id)
             index.delete(real_id)
-            brute.delete(real_id)
+            graph_cache.clear()
             return {"deleted": real_id, "count": index.count}
 
     @app.post("/api/admin/save", dependencies=[Depends(require_key)])
@@ -244,6 +299,74 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None = Non
             index.save(settings.index_path)
         return {"saved_to": str(settings.index_path), "count": index.count,
                 "seconds": round(time.perf_counter() - t, 2)}
+
+    @app.get("/api/graph")
+    def graph(sample: int = 1500):
+        """Every node on the upper layers, plus a sample of layer 0, as 2D points."""
+        sample = max(100, min(sample, 5000))
+        key = f"s{sample}"
+        with lock:
+            if key not in graph_cache:
+                vecs = index.vectors_view()
+                live = index.live_nodes()
+                levels_arr = index.levels_array()[live]
+                layers = []
+                for layer in range(max(index.max_level, 0), -1, -1):
+                    members = live[levels_arr >= layer]
+                    total = int(len(members))
+                    if layer == 0 and total > sample:
+                        members = np.sort(np.random.default_rng(0).choice(members, sample, replace=False))
+                    xy = np.round(projector(vecs[members]), 4) if total else np.zeros((0, 2))
+                    layers.append({"layer": layer, "total": total, "points": xy.tolist()})
+                graph_cache[key] = {"count": index.count, "max_level": index.max_level, "layers": layers}
+            return graph_cache[key]
+
+    @app.post("/api/visualize")
+    def visualize(req: VisualizeRequest):
+        """Run one traced search and return the path it took, with 2D positions for every step."""
+        vec = to_vector(req.text, req.vector)
+        with lock:
+            if index.count == 0:
+                raise HTTPException(409, "the index is empty")
+            t = time.perf_counter()
+            hits, stats = index.search_with_stats(vec, req.k, ef=req.ef, trace=True)
+            ms = (time.perf_counter() - t) * 1000
+
+            def point(item_id):
+                if item_id not in index:
+                    return None  # deleted node used as a stepping stone
+                v, meta = index.get(item_id)
+                x, y = projector(v)
+                return {"id": item_id, "x": round(float(x), 4), "y": round(float(y), 4),
+                        "text": (meta or {}).get("text")}
+
+            path = []
+            for step in stats.trace:
+                pts = [p for p in (point(i) for i in step["nodes"]) if p is not None]
+                path.append({"layer": step["layer"], "nodes": pts})
+            results = []
+            for h in hits:
+                p = point(h.id)
+                p["score"] = round(1.0 - h.distance, 5) if index.metric == "cosine" else round(-h.distance, 5)
+                p["category"] = (h.metadata or {}).get("category")
+                results.append(p)
+        qx, qy = projector(prepare_query(vec))
+        return {
+            "query": req.text,
+            "query_point": {"x": round(float(qx), 4), "y": round(float(qy), 4)},
+            "path": path,
+            "results": results,
+            "stats": {"ms": round(ms, 3), "distance_computations": stats.distance_computations,
+                      "total_vectors": stats.total_vectors, "ef": stats.ef,
+                      "percent_checked": round(100 * stats.distance_computations / max(stats.total_vectors, 1), 2)},
+        }
+
+    def prepare_query(vec: np.ndarray) -> np.ndarray:
+        v = np.asarray(vec, dtype=np.float32)
+        if index.metric == "cosine":
+            n = float(np.linalg.norm(v))
+            v = v / n if n else v
+        return v
 
     @app.get("/api/benchmark")
     def benchmark():

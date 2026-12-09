@@ -92,6 +92,44 @@ index.save("indexes/my-index")
 index = HNSWIndex.load("indexes/my-index")
 ```
 
+## Website
+
+The FastAPI server also serves a small website (built files are in `web/dist`):
+
+- **Search**: type a sentence, see the nearest headlines, and compare Proxima with brute force side by side: same results or not, time taken, and how much of the collection each one checked.
+- **How it searches**: each HNSW layer drawn as a stacked plane (vectors flattened to 2D with PCA). A traced search animates across the layers: greedy hops on the upper layers, dashed drops between layers, and the wider search on layer 0.
+- **Benchmarks**: recall against searches per second for every `ef` setting, read from `results/benchmark.json`.
+
+```bash
+uvicorn server.main:app --reload       # then open http://127.0.0.1:8000
+```
+
+To change the website, edit `web/src`, then rebuild (needs Node.js):
+
+```bash
+cd web
+npm install
+npm run dev      # live-reloading dev site on http://localhost:5173 (keep uvicorn running)
+npm run build    # writes web/dist, which FastAPI serves
+```
+
+Stack: React + Vite, hand-written SVG for the graph and chart (no chart library), Inter and JetBrains Mono.
+
+## Deployment
+
+The live demo runs on Render's free tier (512 MB RAM). To fit, the deployed server embeds queries
+with the same all-MiniLM-L6-v2 model exported to ONNX (`fastembed`) instead of PyTorch, and
+brute-force search runs over the HNSW index's own vectors instead of a second copy. Measured on a
+20,000-vector index: about 145 MB before the model, down from 372 MB.
+
+- `render.yaml`: build and start commands, Python version, environment
+- `deploy/render/requirements.txt`: the slim server dependencies
+- `indexes/agnews/`: the saved demo index (about 38 MB) is committed so Render can load it
+
+When hosted, insert/delete/save are locked automatically unless a `PROXIMA_API_KEY` secret is set,
+so the public demo is read-only. `deploy/space/` and `scripts/deploy_space.py` deploy the same app
+to a Hugging Face Docker Space instead (that needs a paid PRO account).
+
 ## HTTP API
 
 ```bash
@@ -108,6 +146,8 @@ uvicorn server.main:app --reload       # then open http://127.0.0.1:8000/docs
 | GET | `/api/items/{id}` | Fetch one item |
 | DELETE | `/api/items/{id}` | Delete an item |
 | POST | `/api/admin/save` | Write the index to disk |
+| GET | `/api/graph` | 2D map of every layer, for the visualisation |
+| POST | `/api/visualize` | One traced search with 2D positions for each step |
 | GET | `/api/benchmark` | Latest benchmark results |
 
 ```bash
@@ -130,7 +170,7 @@ curl -X POST http://127.0.0.1:8000/api/search \
 - **Own on-disk format:** `vectors.npy`, `levels.npy`, `items.json`, `meta.json`, plus a custom binary `graph.bin`. Saves are written to a temp folder and swapped in, so a crash never leaves a half-written index.
 - **Deterministic:** the same seed builds the same graph, even across save and load
 - **Brute-force index** with the same API, used as ground truth
-- **34 tests** covering recall against brute force, deletes, filters, persistence, corruption detection and every API endpoint
+- **37 tests** covering recall against brute force, deletes, filters, persistence, corruption detection and every API endpoint
 
 ## Project layout
 
@@ -143,7 +183,11 @@ proxima/
 server/
   app.py           FastAPI app: routes, locking, API key
   schemas.py       request / response models
+  projection.py    PCA to 2D for the visualisation
   main.py          entry point (reads environment variables)
+web/
+  src/             React website (Search, How it searches, Benchmarks)
+  dist/            built site, served by FastAPI
 benchmarks/
   run_benchmark.py Proxima vs FAISS vs brute force
 scripts/
@@ -172,9 +216,9 @@ python scripts/search.py --category Sports        # search one category only
 - [x] Benchmark on real embeddings (20k AG News headlines)
 - [ ] Scale to 100k and tune M / ef_construction for higher recall
 - [x] FastAPI service: search (with compare mode), insert, delete, stats, API-key protection
-- [ ] Web demo: Search, Visualize (layer-hopping animation), Benchmarks
+- [x] Website: Search with side-by-side compare, layer-hopping animation, benchmark chart
 - [ ] Speed-up pass with Numba, with before/after numbers
-- [ ] Live deployment on Hugging Face Spaces
+- [x] Live deployment on Render (free tier, ONNX embeddings)
 
 ## Reference
 

@@ -149,3 +149,29 @@ def test_save_persists(make_client, tmp_path):
 def test_benchmark_endpoint(make_client):
     assert make_client().get("/api/benchmark").status_code == 404
     assert make_client(with_bench=True).get("/api/benchmark").json() == {"n": 10}
+
+
+def test_graph(make_client):
+    g = make_client().get("/api/graph").json()
+    assert g["count"] == 10
+    assert [l["layer"] for l in g["layers"]] == list(range(g["max_level"], -1, -1))
+    base = g["layers"][-1]
+    assert base["total"] == 10 and len(base["points"]) == 10
+    assert all(0 <= x <= 1 and 0 <= y <= 1 for x, y in base["points"])
+
+
+def test_visualize(make_client):
+    c = make_client()
+    v = c.post("/api/visualize", json={"text": "oil prices fall", "k": 3}).json()
+    assert v["results"][0]["text"] == "oil prices fall sharply"
+    assert len(v["results"]) == 3 and "x" in v["results"][0]
+    assert v["path"][-1]["layer"] == 0 and len(v["path"][-1]["nodes"]) > 0
+    assert 0 <= v["query_point"]["x"] <= 1
+    assert c.post("/api/visualize", json={}).status_code == 422
+
+
+def test_graph_refreshes_after_insert(make_client):
+    c = make_client()
+    assert c.get("/api/graph").json()["count"] == 10
+    c.post("/api/items", json={"text": "new item here"})
+    assert c.get("/api/graph").json()["count"] == 11

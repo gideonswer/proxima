@@ -149,3 +149,19 @@ def test_same_seed_same_graph(data):
     a.add_items(data[:300])
     b.add_items(data[:300])
     assert a._links == b._links
+
+
+def test_exact_search_matches_brute_force(data, queries):
+    idx = HNSWIndex(dim=32)
+    brute = BruteForceIndex(dim=32)
+    idx.add_items(data[:500])
+    brute.add_items(data[:500])
+    idx.delete(7)
+    brute.delete(7)
+    for q in queries[:10]:
+        a, stats = idx.exact_search_with_stats(q, k=10)
+        b = brute.search(q, k=10)
+        assert [h.id for h in a] == [h.id for h in b]
+        assert stats.distance_computations == 499
+    odd = lambda _id, m: _id % 2 == 1
+    assert all(h.id % 2 == 1 for h in idx.exact_search_with_stats(queries[0], k=5, filter=odd)[0])

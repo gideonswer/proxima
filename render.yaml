@@ -1,0 +1,17 @@
+# Render Blueprint for Proxima (free web service).
+# Dashboard: New + > Blueprint > pick this repo. Or create a Web Service by hand with the same values.
+services:
+  - type: web
+    name: proxima
+    runtime: python
+    plan: free
+    buildCommand: pip install -r deploy/render/requirements.txt && python -c "from fastembed import TextEmbedding; TextEmbedding('sentence-transformers/all-MiniLM-L6-v2', cache_dir='models_cache')"
+    startCommand: uvicorn server.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: PROXIMA_EMBEDDER
+        value: fastembed
+      - key: PROXIMA_MODEL_CACHE
+        value: models_cache

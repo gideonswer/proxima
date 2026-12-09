@@ -28,6 +28,21 @@ class SearchRequest(BaseModel):
         return self
 
 
+class VisualizeRequest(BaseModel):
+    text: Optional[str] = None
+    vector: Optional[list[float]] = None
+    k: int = Field(5, ge=1, le=20)
+    ef: Optional[int] = Field(None, ge=1, le=500)
+
+    @model_validator(mode="after")
+    def text_or_vector(self):
+        if (self.text is None) == (self.vector is None):
+            raise ValueError("send exactly one of 'text' or 'vector'")
+        if self.text is not None and not self.text.strip():
+            raise ValueError("'text' is empty")
+        return self
+
+
 class Result(BaseModel):
     id: ItemId
     score: float = Field(description="Similarity: 1 = identical, 0 = unrelated (cosine)")

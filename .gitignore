@@ -3,6 +3,10 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 data/
-indexes/
+# keep the demo index in git so Render can serve it
+indexes/*
+!indexes/agnews/
+models_cache/
 *.tmp/
 .env
+web/node_modules/

@@ -104,6 +104,24 @@ class HNSWIndex:
     def ids(self) -> list[ItemId]:
         return list(self._id_to_node.keys())
 
+    def node_table(self) -> tuple[list[ItemId], np.ndarray, list[int]]:
+        """(ids, vectors, levels) for every live item, in insertion order."""
+        alive = [n for n in range(self._n) if n not in self._deleted]
+        return [self._ids[n] for n in alive], self._vectors[alive], [self._levels[n] for n in alive]
+
+    def live_nodes(self) -> np.ndarray:
+        """Internal positions of every item that hasn't been deleted."""
+        alive = np.ones(self._n, dtype=bool)
+        if self._deleted:
+            alive[list(self._deleted)] = False
+        return np.flatnonzero(alive)
+
+    def levels_array(self) -> np.ndarray:
+        return np.asarray(self._levels, dtype=np.int32)
+
+    def level_of(self, item_id: ItemId) -> int:
+        return self._levels[self._id_to_node[item_id]]
+
     def _ensure_capacity(self, needed: int) -> None:
         cap = self._vectors.shape[0]
         if needed <= cap:
@@ -322,6 +340,51 @@ class HNSWIndex:
         stats.ef = ef
         stats.trace = trace_log
         return hits[:k], stats
+
+    def exact_search_with_stats(
+        self,
+        vector,
+        k: int = 10,
+        filter: FilterFn | None = None,
+        **_ignored,
+    ) -> tuple[list[Hit], SearchStats]:
+        """Brute force over this index's own vectors: exact, no graph, no extra copy.
+
+        Used as ground truth next to the HNSW search without storing the
+        vectors twice.
+        """
+        if k <= 0:
+            raise ValueError("k must be positive")
+        query = prepare_vector(vector, self.dim, self.metric)
+        stats = SearchStats(total_vectors=self.count)
+        if self.count == 0:
+            return [], stats
+        d = distances(query, self._vectors[: self._n], self.metric)
+        if self._deleted:
+            d[list(self._deleted)] = np.inf
+        stats.distance_computations = stats.nodes_visited = self.count
+        if filter is None:
+            take = min(k, self.count)
+            top = np.argpartition(d, take - 1)[:take]
+            order = top[np.argsort(d[top], kind="stable")]
+        else:
+            order = np.argsort(d, kind="stable")
+        hits: list[Hit] = []
+        for node in order.tolist():
+            if not np.isfinite(d[node]):
+                break
+            if filter is not None and not filter(self._ids[node], self._meta[node]):
+                continue
+            hits.append(Hit(self._ids[node], float(d[node]), self._meta[node]))
+            if len(hits) == k:
+                break
+        return hits, stats
+
+    def vectors_view(self) -> np.ndarray:
+        """Read-only view of every stored vector (deleted ones included). No copy."""
+        v = self._vectors[: self._n]
+        v.flags.writeable = False
+        return v
 
     # ------------------------------------------------------------ persistence
     def save(self, path: str | Path) -> None:
