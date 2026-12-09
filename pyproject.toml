@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "proxima-vdb"
+version = "0.1.0"
+description = "A vector database built from scratch around an HNSW index, benchmarked against FAISS."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Gideon Zion Swer" }]
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+bench = ["faiss-cpu>=1.8"]
+embed = ["sentence-transformers>=3", "datasets>=2.19"]
+
+[project.urls]
+Homepage = "https://github.com/gideonswer/proxima"
+
+[tool.setuptools]
+packages = ["proxima"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
