@@ -1,5 +1,13 @@
 # Proxima
 
+**Live demo:** https://proxima-42g2.onrender.com (free tier, so the first load after a quiet spell takes about a minute)
+
+![Search: Proxima compared with brute force](docs/screenshots/search.png)
+
+![A traced search walking the HNSW layers](docs/screenshots/how-it-searches.png)
+
+![Recall against searches per second](docs/screenshots/benchmarks.png)
+
 **A vector database built from scratch.** Proxima stores embeddings and finds the nearest ones fast, using an HNSW graph index written in pure Python and NumPy, with no vector-search libraries. It is benchmarked against Meta's FAISS.
 
 The name comes from Proxima Centauri, the nearest star to Earth. Proxima finds the nearest vectors.
